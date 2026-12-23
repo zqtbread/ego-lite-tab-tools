@@ -1,0 +1,311 @@
+/**
+ * 标签页优化 · ego lite —— 三件事：
+ *
+ * 1) 点书签在新标签页打开
+ *    浏览器原生书签栏无法被扩展直接拦截，因此采用标记 + 204 机制：
+ *    - 把 http/https 书签 URL 加上 userinfo 标记：https://a.com -> https://newtab@a.com
+ *      （标记只存在于本地书签中，不影响Target站点；卸载前可在选项页一键还原）
+ *    - rules.json 把带标记的主框架请求重定向到返回 204 的端点：
+ *      按 HTTP 规范 204 让浏览器留在当前页，当前页面不刷新、不丢输入与滚动位置
+ *      默认 https://www.gstatic.com/generate_204；国内网络不通时可改为
+ *      https://www.sina.com.cn/generate_204（改完到扩展页点「重新加载」）
+ *    - 本脚本通过 webNavigation.onBeforeNavigate 捕获这次导航，去掉标记，
+ *      用 chrome.tabs.create 在新标签页打开真实地址
+ *    - 中键 / Cmd+点击：Chrome 自己已开新标签，直接把该标签导航到真实地址
+ *
+ * 2) 关闭最后一个标签页时不退出浏览器
+ *    Chrome 在最后一个标签关闭时立即销毁窗口，扩展来不及拦截，
+ *    因此单窗口时保留一个 pinned 的 guard 标签（未激活、已显示新标签页）。
+ *    关闭最后一个普通标签后，先补一个新 guard，再把旧 guard 解除固定并显示，
+ *    这样连按 Cmd+W 也始终有 guard 兜底，主程序不会退出。
+ *    多窗口时自动移除 guard，不影响正常的多窗口关闭行为。
+ *    只管理本扩展本次会话创建的 guard，绝不关闭用户自己的固定标签。
+ *
+ * 3) 双击网页空白处关闭当前标签（content.js 负责防误触判断，此处执行关闭）
+ *    注意：Chromium 标签栏属于浏览器原生 UI，扩展无法监听标签栏双击；
+ *    Chrome/ego lite 中关闭标签栏上的标签请用鼠标中键点击。
+ */
+
+const MARKER_USERNAME = "newtab";
+const NEW_TAB_GRACE_MS = 2500;
+const GUARDS_KEY = "guardTabIds";
+const NEW_TAB = "chrome://newtab/";
+
+/* ================================================================== *
+ * 功能 1：书签左键点击 -> 新标签页
+ * ================================================================== */
+
+function isHttp(raw) {
+  try {
+    const u = new URL(raw);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.username === "";
+  } catch {
+    return false;
+  }
+}
+
+function hasMarker(raw) {
+  try {
+    const u = new URL(raw);
+    return u.username === MARKER_USERNAME && u.password === "";
+  } catch {
+    return false;
+  }
+}
+
+function addMarker(raw) {
+  try {
+    const u = new URL(raw);
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username !== "") return raw;
+    u.username = MARKER_USERNAME;
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
+function stripMarker(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.username === MARKER_USERNAME && u.password === "") {
+      u.username = "";
+      return u.href;
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
+function walkBookmarks(nodes, fn) {
+  for (const node of nodes) {
+    fn(node);
+    if (node.children) walkBookmarks(node.children, fn);
+  }
+}
+
+async function isSuspended() {
+  const { markingSuspended } = await chrome.storage.local.get("markingSuspended");
+  return markingSuspended === true;
+}
+
+async function syncAllBookmarks() {
+  if (await isSuspended()) return 0;
+  const tree = await chrome.bookmarks.getTree();
+  const updates = [];
+  walkBookmarks(tree, (node) => {
+    if (!node.url) return;
+    const next = hasMarker(node.url) || isHttp(node.url) ? addMarker(node.url) : node.url;
+    if (next !== node.url) updates.push([node.id, next]);
+  });
+  for (const [id, url] of updates) {
+    await chrome.bookmarks.update(id, { url }).catch(() => {});
+  }
+  return updates.length;
+}
+
+async function syncBookmark(id, url) {
+  if (!url || (await isSuspended())) return;
+  const next = hasMarker(url) || isHttp(url) ? addMarker(url) : url;
+  if (next !== url) {
+    await chrome.bookmarks.update(id, { url: next }).catch(() => {});
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  syncAllBookmarks().catch(() => {});
+  run();
+});
+chrome.runtime.onStartup.addListener(() => {
+  syncAllBookmarks().catch(() => {});
+  run();
+});
+chrome.bookmarks.onCreated.addListener((id, node) => {
+  syncBookmark(id, node.url).catch(() => {});
+});
+chrome.bookmarks.onChanged.addListener((id, info) => {
+  syncBookmark(id, info.url).catch(() => {});
+});
+
+// 最近新建的标签：中键 / Cmd+点击的书签会落在新标签里，把它变成书签本身而不是再开一个
+const recentTabs = new Map();
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id !== undefined && tab.id !== chrome.tabs.TAB_ID_NONE) {
+    recentTabs.set(tab.id, Date.now());
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => recentTabs.delete(tabId));
+
+chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+  if (details.frameId !== 0) return;
+  if (!hasMarker(details.url)) {
+    if (/^https?:/i.test(details.url)) recentTabs.delete(details.tabId);
+    return;
+  }
+  const cleanUrl = stripMarker(details.url);
+  const createdAt = recentTabs.get(details.tabId);
+  if (createdAt !== undefined && Date.now() - createdAt < NEW_TAB_GRACE_MS) {
+    recentTabs.delete(details.tabId);
+    chrome.tabs.update(details.tabId, { url: cleanUrl }).catch(() => {});
+    return;
+  }
+  chrome.tabs.create({ url: cleanUrl }).catch(() => {});
+});
+
+// 选项页「还原书签」：清除所有标记，便于安全卸载
+async function unmarkAllBookmarks() {
+  await chrome.storage.local.set({ markingSuspended: true });
+  const tree = await chrome.bookmarks.getTree();
+  const updates = [];
+  walkBookmarks(tree, (node) => {
+    if (node.url && hasMarker(node.url)) updates.push([node.id, stripMarker(node.url)]);
+  });
+  for (const [id, url] of updates) {
+    await chrome.bookmarks.update(id, { url }).catch(() => {});
+  }
+  return updates.length;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "unmarkAll") {
+    unmarkAllBookmarks()
+      .then((count) => sendResponse({ count }))
+      .catch(() => sendResponse({ count: 0 }));
+    return true;
+  }
+  if (msg && msg.type === "closeTabOnDblClick") {
+    if (sender.tab && sender.tab.id !== undefined) {
+      chrome.tabs.remove(sender.tab.id).catch(() => {});
+    }
+    sendResponse({ ok: true });
+  }
+});
+
+/* ================================================================== *
+ * 功能 2：关闭最后一个标签页 -> 不退出浏览器（guard tab）
+ * ================================================================== */
+
+let guards = null; // 本次会话由本扩展创建的 guard 标签 id
+async function loadGuards() {
+  if (!guards) {
+    const data = await chrome.storage.session.get(GUARDS_KEY);
+    guards = new Set(data[GUARDS_KEY] || []);
+  }
+  return guards;
+}
+function saveGuards() {
+  return chrome.storage.session.set({ [GUARDS_KEY]: [...guards] });
+}
+
+let creatingGuard = false; // 避免自己创建 guard 时触发的 onCreated 造成重复重算
+async function createGuard(windowId) {
+  creatingGuard = true;
+  try {
+    const tab = await chrome.tabs.create({
+      windowId,
+      index: 0,
+      pinned: true,
+      active: false,
+      url: NEW_TAB,
+    });
+    guards.add(tab.id);
+    await saveGuards();
+    return tab;
+  } finally {
+    creatingGuard = false;
+  }
+}
+
+// 串行化所有窗口/标签调整，避免事件交错
+let chain = Promise.resolve();
+function enqueue(fn) {
+  chain = chain.then(fn).catch((err) => {
+    console.debug("标签页优化:", err && err.message);
+    setTimeout(() => enqueue(reconcile), 250);
+  });
+  return chain;
+}
+
+const toRelease = new Set(); // 用户主动取消固定或在 guard 中浏览的标签
+
+async function unpinAsNormal(id, makeActive) {
+  guards.delete(id);
+  await chrome.tabs.update(id, {
+    pinned: false,
+    ...(makeActive ? { active: true } : {}),
+  });
+}
+
+async function reconcile() {
+  await loadGuards();
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  const onlyOneWindow = windows.length === 1;
+
+  const alive = new Set();
+  const perWindow = [];
+  for (const w of windows) {
+    const tabs = await chrome.tabs.query({ windowId: w.id });
+    for (const t of tabs) alive.add(t.id);
+    perWindow.push({ w, tabs });
+  }
+  for (const id of [...guards]) if (!alive.has(id)) guards.delete(id);
+  for (const id of [...toRelease]) if (!guards.has(id)) toRelease.delete(id);
+
+  for (const { w, tabs } of perWindow) {
+    const guardTabs = tabs.filter((t) => guards.has(t.id));
+    const regular = tabs.filter((t) => !guards.has(t.id));
+    const released = guardTabs.filter((t) => toRelease.has(t.id));
+    const kept = guardTabs.filter((t) => !toRelease.has(t.id));
+    released.forEach((t) => toRelease.delete(t.id));
+
+    if (!onlyOneWindow) {
+      for (const t of released) await unpinAsNormal(t.id, false).catch(() => {});
+      for (const t of kept) {
+        guards.delete(t.id);
+        await chrome.tabs.remove(t.id).catch(() => {});
+      }
+      continue;
+    }
+
+    // 先补新 guard，再把旧 guard 转为可见页，保证下一次 Cmd+W 前始终有 guard
+    let toShow = [...released];
+    if (regular.length === 0 && toShow.length === 0 && kept.length > 0) {
+      toShow = [kept.shift()];
+    }
+
+    if (kept.length === 0) await createGuard(w.id);
+    for (const extra of kept.slice(1)) {
+      guards.delete(extra.id);
+      await chrome.tabs.remove(extra.id).catch(() => {});
+    }
+    for (const t of toShow) {
+      await unpinAsNormal(t.id, regular.length === 0).catch(() => {});
+    }
+  }
+
+  await saveGuards();
+}
+
+const run = () => enqueue(reconcile);
+
+chrome.tabs.onRemoved.addListener((tabId, info) => {
+  if (!info.isWindowClosing) run();
+});
+chrome.tabs.onCreated.addListener((tab) => {
+  if (creatingGuard && tab.pinned && (!tab.url || tab.url === NEW_TAB)) return;
+  run();
+});
+chrome.tabs.onAttached.addListener(run);
+chrome.tabs.onDetached.addListener(run);
+chrome.windows.onCreated.addListener(run);
+chrome.windows.onRemoved.addListener(run);
+// 只是切到 guard（Cmd+1）不算使用；取消固定或在激活态导航才算
+chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
+  if (!(await loadGuards()).has(tabId)) return;
+  if (change.pinned === false || (change.url && tab.active)) {
+    toRelease.add(tabId);
+    run();
+  }
+});
+
+run();

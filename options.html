@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>标签页优化 · 还原书签</title>
+  <style>
+    body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 24px; color: #222; max-width: 460px; }
+    h1 { font-size: 16px; margin: 0 0 8px; }
+    p { margin: 0 0 16px; color: #555; }
+    button { background: #2f6fed; color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; font-size: 14px; cursor: pointer; }
+    button:hover { background: #2159c9; }
+    #status { margin-top: 12px; color: #1a7f37; }
+  </style>
+</head>
+<body>
+  <h1>还原书签原始链接</h1>
+  <p>本扩展通过给书签加一个本地标记来实现「新标签页打开」。移除扩展前，请先点下面的按钮把书签还原成原来的网址。</p>
+  <button id="restore">还原全部书签</button>
+  <div id="status"></div>
+  <script src="options.js"></script>
+</body>
+</html>
