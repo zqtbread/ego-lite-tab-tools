@@ -26,7 +26,7 @@
  * 2) 关闭最后一个标签页时不退出浏览器
  *    Chrome 在最后一个标签关闭时立即销毁窗口，扩展来不及拦截，
  *    因此单窗口时保留一个 pinned 的 guard 标签（未激活、about:blank，
- *    显示给时才换成 chrome://new-tab-page/，避免启动时多开空间管理页）。
+ *    仅当最后一个普通标签被关闭、需要显示给用户时才换成 chrome://new-tab-page/）。
  *    关闭最后一个普通标签后，先补一个新 guard，再把旧 guard 解除固定并显示，
  *    这样连按 Cmd+W 也始终有 guard 兜底，主程序不会退出。
  *    多窗口时自动移除 guard，不影响正常的多窗口关闭行为。
@@ -323,7 +323,6 @@ function saveGuards() {
 }
 
 let creatingGuard = false; // 避免自己创建 guard 时触发的 onCreated 造成重复重算
-const guardCreatedAt = new Map(); // guardId -> 创建时间，启动初始化期间不误判为「用户使用」
 async function createGuard(windowId) {
   creatingGuard = true;
   try {
@@ -335,7 +334,6 @@ async function createGuard(windowId) {
       url: GUARD_URL,
     });
     guards.add(tab.id);
-    guardCreatedAt.set(tab.id, Date.now());
     await saveGuards();
     return tab;
   } finally {
@@ -357,7 +355,6 @@ const toRelease = new Set(); // 用户主动取消固定或在 guard 中浏览�
 
 async function unpinAsNormal(id, makeActive) {
   guards.delete(id);
-  guardCreatedAt.delete(id);
   let url;
   if (makeActive) {
     // 纯 guard（about:blank）转给用户时换成新标签页；用户自己浏览过的页面保持原样
@@ -385,10 +382,7 @@ async function reconcile() {
     for (const t of tabs) alive.add(t.id);
     perWindow.push({ w, tabs });
   }
-  for (const id of [...guards]) if (!alive.has(id)) {
-    guards.delete(id);
-    guardCreatedAt.delete(id);
-  }
+  for (const id of [...guards]) if (!alive.has(id)) guards.delete(id);
   for (const id of [...toRelease]) if (!guards.has(id)) toRelease.delete(id);
 
   for (const { w, tabs } of perWindow) {
@@ -402,7 +396,6 @@ async function reconcile() {
       for (const t of released) await unpinAsNormal(t.id, false).catch(() => {});
       for (const t of kept) {
         guards.delete(t.id);
-        guardCreatedAt.delete(t.id);
         await chrome.tabs.remove(t.id).catch(() => {});
       }
       continue;
@@ -414,10 +407,10 @@ async function reconcile() {
       toShow = [kept.shift()];
     }
 
+    // 硬约束：每个窗口最多一个 guard，多余的立即清掉，防止任何事件交错下连锁叠标签
     if (kept.length === 0) await createGuard(w.id);
     for (const extra of kept.slice(1)) {
       guards.delete(extra.id);
-      guardCreatedAt.delete(extra.id);
       await chrome.tabs.remove(extra.id).catch(() => {});
     }
     for (const t of toShow) {
@@ -441,15 +434,14 @@ chrome.tabs.onAttached.addListener(run);
 chrome.tabs.onDetached.addListener(run);
 chrome.windows.onCreated.addListener(run);
 chrome.windows.onRemoved.addListener(run);
-// 只是切到 guard（Cmd+1）不算使用；取消固定或在激活态导航才算
-// 启动后 1.5 秒内忽略 guard 的 URL/激活态初始化变化，避免连锁多开标签
-chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
+// 只有用户主动取消固定才算「要使用 guard」。
+// 绝不把 URL / 激活态变化当成使用：ego lite 启动时会把 about:blank 替换成空间管理页、
+// 也会自动切换激活标签，若据此释放 guard 就会「释放→补新 guard→再释放」连锁多开标签。
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (change.pinned !== false) return;
   if (!(await loadGuards()).has(tabId)) return;
-  const booting = Date.now() - (guardCreatedAt.get(tabId) || 0) < 1500;
-  if (change.pinned === false || (change.url && tab.active && !booting)) {
-    toRelease.add(tabId);
-    run();
-  }
+  toRelease.add(tabId);
+  run();
 });
 
 run();
