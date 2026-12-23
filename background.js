@@ -1,13 +1,15 @@
 /**
- * 标签页优化 · ego lite —— 四件事：
+ * 标签页优化 · ego lite —— 五件事：
  *
- * 0) 地址栏搜索在新标签页打开
- *    在 ego lite 的「搜索引擎」里把查询网址末尾加上 __wb_newtab=1 标记，
- *    即可让地址栏直接输入的搜索词在新标签页打开结果，当前页不变。
- *    rules.json 规则 2 把带标记的主框架请求重定向到 204（当前页不跳转），
- *    本脚本用 webNavigation.onBeforeNavigate 捕获后去掉标记并开新标签。
- *    另外提供 omnibox 快捷入口：地址栏输入 s + Tab + 搜索词，直接新标签搜索；
- *    支持前缀 g / bing / sogou 切换引擎，默认百度。
+ * 0) 地址栏搜索在新标签页打开（无需修改任何浏览器设置）
+ *    - 主路径：webNavigation.onCommitted 用 transitionType=generated /
+ *      keyword / keyword_generated 且带 from_address_bar 限定符识别「地址栏搜索」，
+ *      新标签打开结果，原标签退回导航前的页面；网页内表单/链接搜索不受影响。
+ *    - 兼容路径：若搜索引擎查询网址末尾带 __wb_newtab=1 标记，则由
+ *      rules.json 把主框架请求重定向到 204（当前页不跳转），
+ *      webNavigation.onBeforeNavigate 捕获后去掉标记并开新标签。
+ *    - 另提供 omnibox 快捷入口：地址栏输入 s + Tab + 搜索词直接新标签搜索，
+ *      支持前缀 g / bing / sogou 切换引擎，默认百度。
  *
  * 1) 点书签在新标签页打开
  *    浏览器原生书签栏无法被扩展直接拦截，因此采用标记 + 204 机制：
@@ -94,6 +96,55 @@ chrome.omnibox.onInputEntered.addListener((text) => {
   chrome.tabs.create({ url }).catch(() => {});
 });
 }
+
+/* ================================================================== *
+ * 功能 0B：地址栏搜索 -> 结果一定在新标签页（零配置，不用改搜索引擎）
+ *   只认「从地址栏发起的搜索导航」，网页内点链接 / 提交表单不碰。
+ * ================================================================== */
+
+const SEARCH_TRANSITIONS = new Set(["generated", "keyword", "keyword_generated"]);
+const tabUrlBefore = new Map();       // tabId -> 本次导航前的 URL
+const spawnedByExtension = new Set(); // 本扩展刚为搜索新建的标签
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabUrlBefore.delete(tabId);
+  spawnedByExtension.delete(tabId);
+});
+
+function rememberPreviousUrl(tabId, nextUrl) {
+  if (tabId === undefined || tabId < 0) return;
+  chrome.tabs.get(tabId).then((tab) => {
+    if (tab && tab.url && tab.url !== nextUrl) {
+      tabUrlBefore.set(tabId, tab.url);
+    }
+  }).catch(() => {});
+}
+
+chrome.webNavigation.onCommitted.addListener((details) => {
+  if (details.frameId !== 0 || details.tabId === undefined || details.tabId < 0) return;
+
+  // 本扩展刚开的结果标签，正常放行，避免二次搬运
+  if (spawnedByExtension.delete(details.tabId)) return;
+  if (!SEARCH_TRANSITIONS.has(details.transitionType)) return;
+
+  const qualifiers = details.transitionQualifiers || [];
+  // generated 必须确认来自地址栏；keyword / keyword_generated 本身就是地址栏快捷字词
+  if (details.transitionType === "generated" &&
+      !qualifiers.includes("from_address_bar")) return;
+  // 带 __wb_newtab=1 的已由 onBeforeNavigate 的 204 路径接管，避免重复开标签
+  if (hasSearchMarker(details.url)) return;
+
+  const previous = tabUrlBefore.get(details.tabId);
+  tabUrlBefore.delete(details.tabId);
+  const previousUrl = previous && previous !== details.url ? previous : NEW_TAB;
+
+  chrome.tabs.create({ url: details.url, active: true })
+    .then((tab) => { spawnedByExtension.add(tab.id); })
+    .catch(() => {});
+  if (previousUrl !== details.url) {
+    chrome.tabs.update(details.tabId, { url: previousUrl }).catch(() => {});
+  }
+});
 
 /* ================================================================== *
  * 功能 1：书签左键点击 -> 新标签页
@@ -202,6 +253,7 @@ chrome.tabs.onRemoved.addListener((tabId) => recentTabs.delete(tabId));
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId !== 0) return;
+  rememberPreviousUrl(details.tabId, details.url);
   if (hasSearchMarker(details.url)) {
     const cleanUrl = stripSearchMarker(details.url);
     chrome.tabs.create({ url: cleanUrl }).catch(() => {});
