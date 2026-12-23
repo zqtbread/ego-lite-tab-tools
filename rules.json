@@ -10,5 +10,17 @@
       "regexFilter": "^https?://newtab@",
       "resourceTypes": ["main_frame"]
     }
+  },
+  {
+    "id": 2,
+    "priority": 1,
+    "action": {
+      "type": "redirect",
+      "redirect": { "url": "https://www.gstatic.com/generate_204" }
+    },
+    "condition": {
+      "queryParameters": [{ "name": "__wb_newtab", "value": "1" }],
+      "resourceTypes": ["main_frame"]
+    }
   }
 ]

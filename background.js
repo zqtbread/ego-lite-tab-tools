@@ -1,5 +1,13 @@
 /**
- * 标签页优化 · ego lite —— 三件事：
+ * 标签页优化 · ego lite —— 四件事：
+ *
+ * 0) 地址栏搜索在新标签页打开
+ *    在 ego lite 的「搜索引擎」里把查询网址末尾加上 __wb_newtab=1 标记，
+ *    即可让地址栏直接输入的搜索词在新标签页打开结果，当前页不变。
+ *    rules.json 规则 2 把带标记的主框架请求重定向到 204（当前页不跳转），
+ *    本脚本用 webNavigation.onBeforeNavigate 捕获后去掉标记并开新标签。
+ *    另外提供 omnibox 快捷入口：地址栏输入 s + Tab + 搜索词，直接新标签搜索；
+ *    支持前缀 g / bing / sogou 切换引擎，默认百度。
  *
  * 1) 点书签在新标签页打开
  *    浏览器原生书签栏无法被扩展直接拦截，因此采用标记 + 204 机制：
@@ -27,9 +35,65 @@
  */
 
 const MARKER_USERNAME = "newtab";
+const SEARCH_MARKER = "__wb_newtab";
 const NEW_TAB_GRACE_MS = 2500;
 const GUARDS_KEY = "guardTabIds";
 const NEW_TAB = "chrome://newtab/";
+
+/* ================================================================== *
+ * 功能 0：地址栏搜索 -> 新标签页
+ * ================================================================== */
+
+const SEARCH_ENGINES = {
+  baidu: "https://www.baidu.com/s?wd=%s",
+  google: "https://www.google.com/search?q=%s",
+  bing: "https://www.bing.com/search?q=%s",
+  sogou: "https://www.sogou.com/web?query=%s",
+};
+
+function hasSearchMarker(raw) {
+  try {
+    return new URL(raw).searchParams.get(SEARCH_MARKER) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function stripSearchMarker(raw) {
+  try {
+    if (new URL(raw).searchParams.get(SEARCH_MARKER) !== "1") return raw;
+  } catch { return raw; }
+  // 只删标记参数，保持其余查询参数的原始百分号编码不变
+  return raw
+    .replace(/([?&])__wb_newtab=1(?=&|#|$)/g, (m, sep, offset, str) => {
+      if (sep === "?" && str[offset + m.length] === "&") return "?";
+      return "";
+    })
+    .replace(/\?($|#)/, "$1");
+}
+
+if (chrome.omnibox) {
+chrome.omnibox.onInputStarted.addListener(() => {
+  chrome.omnibox.setDefaultSuggestion({ description: "在新标签页搜索：%s" });
+});
+chrome.omnibox.onInputEntered.addListener((text) => {
+  const input = (text || "").trim();
+  if (!input) return;
+  let engine = "baidu";
+  let query = input;
+  const m = input.match(/^(g|google|b|baidu|bing|sogou)\s+(.+)$/i);
+  if (m) {
+    const prefix = m[1].toLowerCase();
+    engine = prefix === "g" || prefix === "google" ? "google" :
+             prefix === "bing" ? "bing" :
+             prefix === "sogou" ? "sogou" : "baidu";
+    query = m[2];
+  }
+  const url = (SEARCH_ENGINES[engine] || SEARCH_ENGINES.baidu)
+    .replace("%s", encodeURIComponent(query));
+  chrome.tabs.create({ url }).catch(() => {});
+});
+}
 
 /* ================================================================== *
  * 功能 1：书签左键点击 -> 新标签页
@@ -138,11 +202,16 @@ chrome.tabs.onRemoved.addListener((tabId) => recentTabs.delete(tabId));
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId !== 0) return;
+  if (hasSearchMarker(details.url)) {
+    const cleanUrl = stripSearchMarker(details.url);
+    chrome.tabs.create({ url: cleanUrl }).catch(() => {});
+    return;
+  }
   if (!hasMarker(details.url)) {
     if (/^https?:/i.test(details.url)) recentTabs.delete(details.tabId);
     return;
   }
-  const cleanUrl = stripMarker(details.url);
+  const cleanUrl = stripSearchMarker(stripMarker(details.url));
   const createdAt = recentTabs.get(details.tabId);
   if (createdAt !== undefined && Date.now() - createdAt < NEW_TAB_GRACE_MS) {
     recentTabs.delete(details.tabId);

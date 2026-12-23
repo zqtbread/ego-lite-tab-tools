@@ -2,18 +2,35 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>标签页优化 · 还原书签</title>
+  <title>标签页优化 · 设置</title>
   <style>
-    body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 24px; color: #222; max-width: 460px; }
+    body { font: 14px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 24px; color: #222; max-width: 560px; }
     h1 { font-size: 16px; margin: 0 0 8px; }
-    p { margin: 0 0 16px; color: #555; }
-    button { background: #2f6fed; color: #fff; border: 0; border-radius: 6px; padding: 9px 16px; font-size: 14px; cursor: pointer; }
+    h2 { font-size: 14px; margin: 24px 0 6px; }
+    p { margin: 0 0 12px; color: #555; }
+    button { background: #2f6fed; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
     button:hover { background: #2159c9; }
-    #status { margin-top: 12px; color: #1a7f37; }
+    button.copy { background: #eef3fc; color: #1c4fa8; padding: 4px 10px; font-size: 12px; margin-left: 8px; }
+    button.copy:hover { background: #dbe7fa; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid #eee; }
+    code { font: 12px/1.5 ui-monospace, Menlo, monospace; color: #333; word-break: break-all; flex: 1; }
+    .name { width: 42px; color: #666; flex: none; }
+    #status { margin-top: 12px; color: #1a7f37; min-height: 20px; }
   </style>
 </head>
 <body>
-  <h1>还原书签原始链接</h1>
+  <h1>地址栏搜索 · 在新标签页打开</h1>
+  <p>在浏览器「设置 → 搜索引擎和网站搜索 → 添加」中，把查询网址填成下面带 <code>__wb_newtab=1</code> 的地址，再设为默认搜索引擎。之后在地址栏直接输入搜索词，结果就会在新标签页打开，当前页不动。</p>
+  <ul>
+    <li><span class="name">百度</span><code id="tpl-baidu">https://www.baidu.com/s?wd=%s&amp;__wb_newtab=1</code><button class="copy" data-tpl="tpl-baidu">复制</button></li>
+    <li><span class="name">Google</span><code id="tpl-google">https://www.google.com/search?q=%s&amp;__wb_newtab=1</code><button class="copy" data-tpl="tpl-google">复制</button></li>
+    <li><span class="name">必应</span><code id="tpl-bing">https://www.bing.com/search?q=%s&amp;__wb_newtab=1</code><button class="copy" data-tpl="tpl-bing">复制</button></li>
+    <li><span class="name">搜狗</span><code id="tpl-sogou">https://www.sogou.com/web?query=%s&amp;__wb_newtab=1</code><button class="copy" data-tpl="tpl-sogou">复制</button></li>
+  </ul>
+  <p style="margin-top:12px">不用改默认引擎也能用：地址栏输入 <code>s</code>，按 Tab，再输入搜索词即可（默认百度；开头加 <code>g </code> 用 Google，<code>bing </code> 用必应，<code>sogou </code> 用搜狗）。</p>
+
+  <h2>还原书签原始链接</h2>
   <p>本扩展通过给书签加一个本地标记来实现「新标签页打开」。移除扩展前，请先点下面的按钮把书签还原成原来的网址。</p>
   <button id="restore">还原全部书签</button>
   <div id="status"></div>

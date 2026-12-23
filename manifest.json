@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "标签页优化 · ego lite",
-  "version": "1.1.0",
-  "description": "点书签在新标签页打开；关掉最后一个标签页时不退出浏览器；双击网页空白处关闭当前标签。",
+  "version": "1.2.0",
+  "description": "点书签和地址栏搜索在新标签页打开；关掉最后一个标签页时不退出浏览器；双击网页空白处关闭当前标签。",
   "minimum_chrome_version": "116",
   "permissions": [
     "tabs",
@@ -15,11 +15,14 @@
   "declarative_net_request": {
     "rule_resources": [
       {
-        "id": "bookmark_newtab",
+        "id": "newtab_rules",
         "enabled": true,
         "path": "rules.json"
       }
     ]
+  },
+  "omnibox": {
+    "keyword": "s"
   },
   "background": {
     "service_worker": "background.js"
