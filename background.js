@@ -25,8 +25,10 @@
  *
  * 2) 关闭最后一个标签页时不退出浏览器
  *    Chrome 在最后一个标签关闭时立即销毁窗口，扩展来不及拦截，
- *    因此单窗口时保留一个 pinned 的 guard 标签（未激活、about:blank，
- *    仅当最后一个普通标签被关闭、需要显示给用户时才换成 chrome://new-tab-page/）。
+ *    因此单窗口时保留一个 pinned 的 guard 标签：
+ *    优先直接固定启动自带的那个空间管理页（不多占空白标签），
+ *    只有没有现成空间管理页时才新建 about:blank 兜底；
+ *    最后一个普通标签被关闭时，补新 guard 并把旧 guard 解除固定显示给用户。
  *    关闭最后一个普通标签后，先补一个新 guard，再把旧 guard 解除固定并显示，
  *    这样连按 Cmd+W 也始终有 guard 兜底，主程序不会退出。
  *    多窗口时自动移除 guard，不影响正常的多窗口关闭行为。
@@ -43,8 +45,12 @@ const NEW_TAB_GRACE_MS = 2500;
 const GUARDS_KEY = "guardTabIds";
 // ego lite / Chrome 的新标签页地址是 chrome://new-tab-page/（不是 chrome://newtab/）
 const NEW_TAB = "chrome://new-tab-page/";
-// guard 用 about:blank，避免启动时多加载出「空间管理页」
+// 没有现成空间管理页可复用时，兜底标签才用 about:blank
 const GUARD_URL = "about:blank";
+
+function isNewTabUrl(url) {
+  return url === NEW_TAB || url === "chrome://new-tab-page" || url === "chrome://newtab/";
+}
 
 /* ================================================================== *
  * 功能 0：地址栏搜索 -> 新标签页
@@ -351,7 +357,8 @@ function enqueue(fn) {
   return chain;
 }
 
-const toRelease = new Set(); // 用户主动取消固定或在 guard 中浏览的标签
+const toRelease = new Set(); // 用户主动取消固定的标签
+let pendingLastRegularRemoval = false; // 刚发生「普通标签被关闭」，只有这时才需要把 guard 放出来给用户
 
 async function unpinAsNormal(id, makeActive) {
   guards.delete(id);
@@ -372,6 +379,8 @@ async function unpinAsNormal(id, makeActive) {
 
 async function reconcile() {
   await loadGuards();
+  const hadLastRegularRemoval = pendingLastRegularRemoval;
+  pendingLastRegularRemoval = false;
   const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
   const onlyOneWindow = windows.length === 1;
 
@@ -401,9 +410,21 @@ async function reconcile() {
       continue;
     }
 
-    // 先补新 guard，再把旧 guard 转为可见页，保证下一次 Cmd+W 前始终有 guard
+    // 还没有 guard 时，优先把现成的空间管理页固定为 guard，不额外多开空白标签
+    if (kept.length === 0) {
+      const candidate = regular.find((t) => isNewTabUrl(t.url));
+      if (candidate) {
+        guards.add(candidate.id);
+        await chrome.tabs.update(candidate.id, { pinned: true }).catch(() => {});
+        kept.push(candidate);
+      }
+    }
+
+    // 只有「最后一个普通标签确实被关掉」时才把 guard 放出来给用户；
+    // 平时启动或重复重算时 regular 为空不代表用户关了标签，不能凭空多开兜底页
+    const releaseForEmpty = hadLastRegularRemoval && regular.length === 0;
     let toShow = [...released];
-    if (regular.length === 0 && toShow.length === 0 && kept.length > 0) {
+    if (releaseForEmpty && toShow.length === 0 && kept.length > 0) {
       toShow = [kept.shift()];
     }
 
@@ -424,7 +445,11 @@ async function reconcile() {
 const run = () => enqueue(reconcile);
 
 chrome.tabs.onRemoved.addListener((tabId, info) => {
-  if (!info.isWindowClosing) run();
+  if (info.isWindowClosing) return;
+  loadGuards().then((g) => {
+    if (!g.has(tabId)) pendingLastRegularRemoval = true;
+    run();
+  }).catch(() => run());
 });
 chrome.tabs.onCreated.addListener((tab) => {
   if (creatingGuard && tab.pinned) return;
